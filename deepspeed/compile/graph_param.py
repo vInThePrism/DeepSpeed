@@ -67,6 +67,10 @@ class DSGraphParamManager:
         param_name_to_grad = {param_name: grad for param_name, grad in zip(self.param_names, grad_outputs)}
         return param_nodes_bw, param_name_to_grad
 
+    def get_bwd_output_index(self, param_name: str) -> int:
+        """Position of ``param_name``'s gradient in the backward graph's output."""
+        return self._param_indices[self.param_names.index(param_name)]
+
     @property
     def param_names(self) -> List[str]:
         return self._param_names

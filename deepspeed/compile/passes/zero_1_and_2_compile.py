@@ -9,7 +9,7 @@ import torch
 from torch.fx import GraphModule
 
 from ..util import get_deepcompile_handle
-from ..fx import (add_postprocess, move_primals_to_head, _make_node_meta, add_end_backward,
+from ..fx import (add_grad_reduce, move_primals_to_head, _make_node_meta, add_end_backward,
                   replace_reduce_outputs_with_none, should_release_reduce_buckets)
 from .contract import PassContract
 
@@ -47,8 +47,9 @@ def add_z1_reduce_bw(gm: GraphModule, graph_id: int, graph_order: List[Tuple[int
         assert param_name in pm.ds_ids, f"param_name={param_name} not in ds_ids"
         ds_id = pm.ds_ids[param_name]
 
-        new_node = add_postprocess(graph,
+        new_node = add_grad_reduce(graph,
                                    grad_node,
+                                   pm.get_bwd_output_index(param_name),
                                    torch.ops.dc.reduce_grad.default,
                                    extra_args=[graph_id, ds_id],
                                    name=f"reduce_param_{param_name}",

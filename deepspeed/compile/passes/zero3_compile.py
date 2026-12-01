@@ -14,8 +14,8 @@ import torch
 from torch.fx import Graph, Node, GraphModule
 
 from ..util import get_input_nodes, get_param_nodes, get_index_by_graph_id, get_deepcompile_handle, get_real_uses, is_cast_op
-from ..fx import (add_postprocess, _make_node_meta, get_output_node, move_primals_to_head, add_end_backward,
-                  replace_reduce_outputs_with_none, should_release_reduce_buckets)
+from ..fx import (add_postprocess, add_grad_reduce, _make_node_meta, get_output_node, move_primals_to_head,
+                  add_end_backward, replace_reduce_outputs_with_none, should_release_reduce_buckets)
 from ..profilers.graph_profile import ProfilingInterpreter, is_profile_incomplete
 from ..list_schedule import (DS_SCHEDULER_BUDGET_DIAGNOSTICS_ATTR, SchedulerMemoryBudget, allgather_allocation_bytes,
                              fast_free_schedule, max_possible_gathered_bytes, profiled_non_gathered_peak)
@@ -322,9 +322,10 @@ def add_release(graph_id: int, graph: Graph, node: Node, release_node: Node, ds_
     new_node.meta["val"] = None
 
 
-def add_reduce(graph_id: int, graph: Graph, grad_node: Node, param_name: str, ds_id: int):
-    new_node = add_postprocess(graph,
+def add_reduce(graph_id: int, graph: Graph, grad_node: Node, param_name: str, ds_id: int, output_index: int):
+    new_node = add_grad_reduce(graph,
                                grad_node,
+                               output_index,
                                torch.ops.dc.reduce_grad.default,
                                extra_args=[graph_id, ds_id],
                                name=f"reduce_ds_param_{param_name}",
@@ -407,7 +408,8 @@ def add_gather_and_reduce(graph_id: int, graph: Graph, param_manager, param_node
     for param_name in param_manager.param_names:
         if param_name_to_grad[param_name] is None:
             continue
-        add_reduce(graph_id, graph, param_name_to_grad[param_name], param_name, param_manager.ds_ids[param_name])
+        add_reduce(graph_id, graph, param_name_to_grad[param_name], param_name, param_manager.ds_ids[param_name],
+                   param_manager.get_bwd_output_index(param_name))
 
     return move_primals_to_head(graph)
 

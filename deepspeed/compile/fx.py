@@ -121,6 +121,54 @@ def add_postprocess(graph: Graph,
     return new_node
 
 
+def add_grad_reduce(graph: Graph,
+                    grad_node: Node,
+                    output_index: int,
+                    fn: Callable[..., Any],
+                    extra_args: List[Any] = [],
+                    name=None,
+                    meta={}) -> Node:
+    """Insert ``fn(grad_node, *extra_args)`` and route only one gradient output through it.
+
+    Unlike :func:`add_postprocess`, the other users of ``grad_node`` are left alone. A parameter's
+    gradient can be the same graph value as the gradient flowing to an earlier op -- e.g. for
+    ``y = linear(x) + p`` with ``p`` shaped like ``y``, ``grad(p)`` *is* ``grad(y)``, which the
+    backward of ``linear`` also reads. Those ops need the local gradient, while the reduce op returns
+    an empty placeholder; rewiring them to it breaks compilation (#7682).
+
+    ``output_index`` is the position of this parameter's gradient in the backward graph's output,
+    so two parameters that share one gradient node each get their own reduce op.
+
+    The reduce op frees its input once it returns (``force_free_input`` in its Inductor lowering) and
+    Inductor may schedule it before the other users, so when there are other users the reduce op is
+    given a copy of the gradient. Graphs whose gradients have no other users are unchanged.
+    """
+    output_node = get_output_node(graph)
+    outputs = output_node.args[0]
+    if outputs[output_index] is not grad_node:
+        raise RuntimeError(f"Backward output {output_index} is {outputs[output_index]}, expected {grad_node}")
+
+    reduce_input = grad_node
+    with graph.inserting_after(grad_node):
+        shared = any(u is not output_node for u in grad_node.users) or sum(o is grad_node for o in outputs) > 1
+        if shared:
+            reduce_input = graph.create_node('call_function',
+                                             torch.ops.aten.clone.default, (grad_node, ), {},
+                                             name=f"{name or grad_node.name}_input")
+            reduce_input.meta.update(grad_node.meta)
+    with graph.inserting_after(reduce_input):
+        new_node = graph.create_node('call_function', fn, (reduce_input, *extra_args), {}, name=name)
+
+    new_outputs = list(outputs)
+    new_outputs[output_index] = new_node
+    output_node.args = (type(outputs)(new_outputs), )
+
+    for k, v in meta.items():
+        new_node.meta[k] = v
+
+    return new_node
+
+
 def _make_node_meta(node: Node, ds_id: int, comm: bool):
     meta = {"param_name": node.name, "ds_id": ds_id, "comm": comm}
     if "tensor_meta" in node.meta:

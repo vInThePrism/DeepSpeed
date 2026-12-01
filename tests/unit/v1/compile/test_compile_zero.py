@@ -295,3 +295,54 @@ class TestDeepCompile(DistributedTest):
 
         # Need warmup steps so that the profiling passes also run with frozen params present
         compare_loss(self, config_dict, dtype, iteration=10, model_cls=SimpleFrozenModel)
+
+
+class SharedGradModel(torch.nn.Module):
+    """`linear(x) + bias_map` with `bias_map` shaped like the activation.
+
+    The backward graph returns grad(activation) itself as `bias_map`'s gradient, and the backward of
+    `linear` reads the same value. DeepCompile used to route those reads through `reduce_grad`, whose
+    output is an empty placeholder, so Inductor failed to compile the backward graph (#7682).
+    """
+
+    def __init__(self, hidden_dim):
+        super().__init__()
+        self.linear = torch.nn.Linear(hidden_dim, hidden_dim)
+        # micro batch size is 1 in these tests, so (1, hidden_dim) matches the activation exactly
+        self.bias_map = torch.nn.Parameter(torch.randn(1, hidden_dim) * 0.1)
+        self.out = torch.nn.Linear(hidden_dim, hidden_dim)
+        self.cross_entropy_loss = torch.nn.CrossEntropyLoss()
+
+    def forward(self, x, y):
+        h = torch.relu(self.linear(x) + self.bias_map)
+        return self.cross_entropy_loss(self.out(h), y)
+
+
+class TestDeepCompileSharedGrad(DistributedTest):
+    world_size = 2
+    non_daemonic_procs = True
+
+    @pytest.mark.parametrize('zero_stage', [1, 2, 3])
+    def test_param_grad_also_used_by_other_ops(self, zero_stage):
+        if not required_torch_version(min_version=2.6):
+            pytest.skip("DeepCompile requires PyTorch >= v2.6")
+        if get_accelerator().device_name() == "cpu":
+            pytest.skip("CPU does not support this test yet")
+
+        config_dict = {
+            "train_micro_batch_size_per_gpu": 1,
+            "steps_per_print": 1,
+            "optimizer": {
+                "type": "Adam",
+                "params": {
+                    "lr": 0.00015
+                }
+            },
+            "zero_optimization": {
+                "stage": zero_stage,
+            },
+            "compile": {
+                "deepcompile": True
+            }
+        }
+        compare_loss(self, config_dict, torch.float32, iteration=10, model_cls=SharedGradModel)

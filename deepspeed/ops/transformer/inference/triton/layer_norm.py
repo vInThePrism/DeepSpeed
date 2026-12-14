@@ -25,7 +25,8 @@ def layer_norm_kernel(
     BLOCK_SIZE: tl.constexpr,
 ):
     # position of elements processed by this program
-    row = tl.program_id(0)
+    # Widen before multiplying by the row stride: row * stride overflows int32 once (M - 1) * N >= 2**31.
+    row = tl.program_id(0).to(tl.int64)
     Out += row * stride
     A += row * stride
     # compute mean
@@ -72,7 +73,8 @@ def layer_norm_residual_kernel(
     BLOCK_SIZE: tl.constexpr,
 ):
     # position of elements processed by this program
-    row = tl.program_id(0)
+    # Widen before multiplying by the row stride: row * stride overflows int32 once (M - 1) * N >= 2**31.
+    row = tl.program_id(0).to(tl.int64)
     Out += row * stride
     A += row * stride
     Residual += row * stride
@@ -125,7 +127,8 @@ def layer_norm_residual_bias_kernel(
     BLOCK_SIZE: tl.constexpr,
 ):
     # position of elements processed by this program
-    row = tl.program_id(0)
+    # Widen before multiplying by the row stride: row * stride overflows int32 once (M - 1) * N >= 2**31.
+    row = tl.program_id(0).to(tl.int64)
     Out += row * stride
     A += row * stride
     Residual += row * stride

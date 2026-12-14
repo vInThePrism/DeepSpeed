@@ -188,3 +188,37 @@ def test_triton_layer_norm(M, N, dtype, residual, input_bias, eps=1e-5, device='
                                            eps).to(dtype)
     # compare
     assert (allclose(y_tri, y_ref))
+
+
+@pytest.mark.inference_ops
+@pytest.mark.parametrize("residual", [True, False])
+@pytest.mark.parametrize("input_bias", [True, False])
+def test_triton_layer_norm_int64_row_offset(residual, input_bias, eps=1e-5):
+    # (M - 1) * N == 2**31: the last row's offset does not fit in int32.
+    if not deepspeed.get_accelerator().is_triton_supported():
+        pytest.skip("triton is not supported on this system")
+    M, N = 2**19 + 1, 4096
+    dtype = torch.float16
+    n_tensors = 4 if (residual or input_bias) else 2
+    free_bytes = get_accelerator().available_memory()
+    if free_bytes < n_tensors * M * N * 2 + 2**30:
+        pytest.skip("not enough device memory for a 2**31-element row offset")
+    dev = get_accelerator().device_name()
+    torch.manual_seed(0)
+    weight = torch.rand((N, ), dtype=dtype, device=dev)
+    bias = torch.rand((N, ), dtype=dtype, device=dev)
+    x_bias = torch.rand((N, ), dtype=dtype, device=dev) if input_bias else None
+    x = torch.empty((M, N), dtype=dtype, device=dev)
+    x.copy_(torch.randn((1, N), dtype=dtype, device=dev).expand(M, N))
+    x[-1].copy_(torch.randn((N, ), dtype=dtype, device=dev))
+    res = torch.rand((M, N), dtype=dtype, device=dev) if residual else torch.zeros((M, N), dtype=dtype, device=dev)
+    if residual or input_bias:
+        y_tri = layer_norm_residual(x, x_bias, res, weight, bias, eps)
+    else:
+        y_tri = layer_norm(x, weight, bias, eps)
+    get_accelerator().synchronize()
+    # Only the rows around the int32 boundary need checking, and a full reference would not fit in memory.
+    rows = [0, 1, M - 2, M - 1]
+    x_rows = x[rows].float() + res[rows].float() + (x_bias.float() if input_bias else 0)
+    y_ref = torch.nn.functional.layer_norm(x_rows, (N, ), weight.float(), bias.float(), eps).to(dtype)
+    assert allclose(y_tri[rows], y_ref)
